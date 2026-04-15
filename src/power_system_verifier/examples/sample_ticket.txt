@@ -1,0 +1,4 @@
+OPEN Breaker1
+OPEN Disconnector1
+CHECK GROUNDED Line1
+GROUND Line1
