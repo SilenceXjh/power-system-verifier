@@ -1,4 +1,41 @@
-OPEN Breaker1
-OPEN Disconnector1
-CHECK GROUNDED Line1
-GROUND Line1
+# -------- 第一段停电 --------
+
+# 1. 断开断路器
+OPEN CB1101 PRE CLOSED CB1101 POST OPEN CB1101
+
+# 2. 拉开线路侧隔离开关
+OPEN QS1101 PRE OPEN CB1101 POST OPEN QS1101
+
+# 3. 拉开母线侧隔离开关
+OPEN QS1102 PRE OPEN CB1101 POST OPEN QS1102
+
+# 4. 验电线路1
+CHECK NO_VOLTAGE Line1
+
+# 5. 合接地刀闸（注意：检查的是 ES1101）
+GROUND ES1101 PRE NO_VOLTAGE Line1 POST GROUNDED ES1101
+
+# 6. 确认接地刀闸状态
+CHECK GROUNDED ES1101
+
+# -------- 第二段停电 --------
+
+# 7. 断开第二段断路器
+OPEN CB1201 PRE CLOSED CB1201 POST OPEN CB1201
+
+# 8. 拉开隔离开关
+OPEN QS1201 PRE OPEN CB1201 POST OPEN QS1201
+
+# 9. 验电线路2
+CHECK NO_VOLTAGE Line2
+
+# 10. 合接地刀闸
+GROUND ES1201 PRE NO_VOLTAGE Line2 POST GROUNDED ES1201
+
+# 11. 检查接地刀闸
+CHECK GROUNDED ES1201
+
+# -------- 检修操作 --------
+
+# 12. 进入已停电区域（应安全）
+ENTER Line1
