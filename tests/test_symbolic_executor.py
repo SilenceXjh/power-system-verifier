@@ -1,196 +1,221 @@
 import pytest
 
-from power_system_verifier.engine.symbolic_executor import TopologySymbolicExecutor
+from power_system_verifier.dsl.parser import Condition, IRStep
+from power_system_verifier.engine.symbolic_executor import SymbolicExecutor
 from power_system_verifier.model.grid import Grid
 
 
-# =========================================================
-# 基础拓扑
-# =========================================================
+# =========================
+# 构造基础拓扑
+# =========================
 @pytest.fixture
 def simple_grid():
     g = Grid()
 
+    # 节点
     g.add_device("Source", "source")
-    g.add_device("Breaker1", "breaker")
-    g.add_device("Disconnector1", "disconnector")
+    g.add_device("CB1", "breaker")
     g.add_device("Line1", "line")
+    g.add_device("ES1", "earthing_switch")
 
-    g.connect("Source", "Breaker1", controls=["Breaker1"])
-    g.connect("Breaker1", "Disconnector1", controls=["Breaker1", "Disconnector1"])
-    g.connect("Disconnector1", "Line1", controls=["Disconnector1"])
+    # 拓扑
+    g.connect("Source", "CB1", controls=["CB1"])
+    g.connect("CB1", "Line1")
+    g.connect("Line1", "ES1")
 
     return g
 
 
-# =========================================================
-# 工具：构造 step
-# =========================================================
-def S(op, target, extra=None):
-    return type("S", (), {"op": op, "target": target, "extra": extra})
-
-
-# =========================================================
-# 1️⃣ 无操作：系统应始终安全
-# =========================================================
-def test_no_steps_always_safe(simple_grid):
-    executor = TopologySymbolicExecutor(simple_grid, steps=[])
-
-    ok, msg = executor.run()
-    print(msg)
-
-    assert ok is True
-
-
-# =========================================================
-# 2️⃣ 防带电接地：应检测出违规
-# =========================================================
-def test_ground_on_energized_should_fail(simple_grid):
+# =========================
+# ✅ 安全操作（应通过）
+# =========================
+def test_safe_operation(simple_grid):
     steps = [
-        S("CLOSE", "Breaker1"),
-        S("CLOSE", "Disconnector1"),
-        S("GROUND", "Line1"),
+        IRStep("OPEN", "CB1"),
+        # IRStep("CHECK", extra=None, checks=[Condition("NO_VOLTAGE", "Line1")]),
+        IRStep("GROUND", "ES1"),
     ]
 
-    executor = TopologySymbolicExecutor(simple_grid, steps)
-    ok, model = executor.run()
+    executor = SymbolicExecutor(simple_grid, steps)
+    executor.build()
 
-    assert ok is False
-    assert "timeline" in model
+    result = executor.check()
+    assert result is None  # 没有危险路径
 
-
-# =========================================================
-# 3️⃣ 正确操作：先断电再接地，应安全
-# =========================================================
-def test_safe_ground_after_open(simple_grid):
+def test_safe_operation_with_check(simple_grid):
     steps = [
-        S("OPEN", "Breaker1"),
-        S("OPEN", "Disconnector1"),
-        S("GROUND", "Line1"),
+        IRStep("OPEN", "CB1"),
+        IRStep("CHECK", extra=None, checks=[Condition("NO_VOLTAGE", "Line1")]),
+        IRStep("GROUND", "ES1"),
     ]
 
-    executor = TopologySymbolicExecutor(simple_grid, steps)
-    ok, _ = executor.run()
+    executor = SymbolicExecutor(simple_grid, steps)
+    executor.build()
 
-    assert ok is True
+    result = executor.check()
+    assert result is None  # 没有危险路径
 
 
-# =========================================================
-# 4️⃣ 防带接地送电：应检测违规
-# =========================================================
-def test_close_on_grounded_should_fail(simple_grid):
+# =========================
+# ❌ 带电接地（必须检测到）
+# =========================
+def test_energized_grounding_violation(simple_grid):
     steps = [
-        S("GROUND", "Line1"),
-        S("CLOSE", "Disconnector1"),
+        IRStep("GROUND", "ES1"),
     ]
 
-    executor = TopologySymbolicExecutor(simple_grid, steps)
-    ok, _ = executor.run()
+    executor = SymbolicExecutor(simple_grid, steps)
+    executor.build()
 
-    assert ok is False
+    result = executor.check()
+    assert result is not None  # 应该发现危险
 
 
-# =========================================================
-# 5️⃣ 防带负荷拉隔离开关
-# =========================================================
-def test_open_disconnector_under_load_should_fail(simple_grid):
+# =========================
+# ❌ 接地状态合闸
+# =========================
+def test_close_on_grounded_violation(simple_grid):
     steps = [
-        S("CLOSE", "Breaker1"),
-        S("CLOSE", "Disconnector1"),
-        S("OPEN", "Disconnector1"),
+        IRStep("GROUND", "ES1"),
+        IRStep("CLOSE", "CB1"),
     ]
 
-    executor = TopologySymbolicExecutor(simple_grid, steps)
-    ok, _ = executor.run()
+    executor = SymbolicExecutor(simple_grid, steps)
+    executor.build()
 
-    assert ok is False
+    result = executor.check()
+    assert result is not None
 
 
-# =========================================================
-# 6️⃣ CHECK NO_VOLTAGE 正确场景
-# =========================================================
-def test_check_no_voltage_pass(simple_grid):
+# =========================
+# ❌ 带负荷拉隔离开关
+# =========================
+def test_disconnector_load_violation():
+    g = Grid()
+
+    g.add_device("Source", "source")
+    g.add_device("DS1", "disconnector")
+
+    g.connect("Source", "DS1", controls=["DS1"])
+
     steps = [
-        S("OPEN", "Breaker1"),
-        S("OPEN", "Disconnector1"),
-        S("CHECK", "Line1", "NO_VOLTAGE"),
+        IRStep("OPEN", "DS1"),
     ]
 
-    executor = TopologySymbolicExecutor(simple_grid, steps)
-    ok, _ = executor.run()
+    executor = SymbolicExecutor(g, steps)
+    executor.build()
 
-    assert ok is True
+    result = executor.check()
+    assert result is not None
 
 
-# =========================================================
-# 7️⃣ CHECK NO_VOLTAGE 失败场景
-# =========================================================
-def test_check_no_voltage_fail(simple_grid):
+# =========================
+# ❌ CHECK失败
+# =========================
+def test_check_failure(simple_grid):
     steps = [
-        S("CLOSE", "Breaker1"),
-        S("CLOSE", "Disconnector1"),
-        S("CHECK", "Line1", "NO_VOLTAGE"),
+        IRStep("CHECK", checks=[Condition("NO_VOLTAGE", "Line1")]),
     ]
 
-    executor = TopologySymbolicExecutor(simple_grid, steps)
-    ok, _ = executor.run()
+    executor = SymbolicExecutor(simple_grid, steps)
+    executor.build()
 
-    assert ok is False
+    result = executor.check()
+    assert result is not None
 
 
-# =========================================================
-# 8️⃣ 关键测试：带电必须来自 source（防“凭空带电”）
-# =========================================================
-def test_no_spontaneous_energization(simple_grid):
+# =========================
+# ❌ PRE失败
+# =========================
+def test_precondition_failure(simple_grid):
     steps = [
-        S("OPEN", "Breaker1"),
-        S("OPEN", "Disconnector1"),
+        IRStep(
+            "GROUND",
+            "ES1",
+            preconditions=[Condition("NO_VOLTAGE", "Line1")]
+        ),
     ]
 
-    executor = TopologySymbolicExecutor(simple_grid, steps)
-    ok, model = executor.run()
+    executor = SymbolicExecutor(simple_grid, steps)
+    executor.build()
 
-    # 应该安全
-    assert ok is True
-
-    # 检查最终状态：Line1 不应带电
-    final_state = model["timeline"][-1] if not ok else None
-
-    # 如果 unsafe 才有 model，这里只是语义说明
-    # 更严格可以单独写 reachability 测试
+    result = executor.check()
+    assert result is not None
 
 
-# =========================================================
-# 9️⃣ 关键测试：拓扑导通必须带电（防“漏电”）
-# =========================================================
-def test_must_be_energized_if_connected(simple_grid):
+# =========================
+# ❌ POST失败
+# =========================
+def test_postcondition_failure(simple_grid):
     steps = [
-        S("CLOSE", "Breaker1"),
-        S("CLOSE", "Disconnector1"),
+        IRStep(
+            "OPEN",
+            "CB1",
+            postconditions=[Condition("CLOSED", "CB1")]  # 故意错
+        ),
     ]
 
-    executor = TopologySymbolicExecutor(simple_grid, steps)
-    ok, msg = executor.run()
-    print(msg)
+    executor = SymbolicExecutor(simple_grid, steps)
+    executor.build()
 
-    # 如果模型允许“不带电”，说明有 bug
-    # 正确实现应该不会产生违反 safety 的路径
-    assert ok is True
+    result = executor.check()
+    assert result is not None
 
 
-# =========================================================
-# 🔟 多路径测试（扩展）
-# =========================================================
-def test_multiple_steps_mixed(simple_grid):
+# =========================
+# ✅ 拓扑传播测试（核心）
+# =========================
+def test_energized_propagation():
+    g = Grid()
+
+    g.add_device("Source", "source")
+    g.add_device("CB1", "breaker")
+    g.add_device("Line1", "line")
+
+    g.connect("Source", "CB1", controls=["CB1"])
+    g.connect("CB1", "Line1")
+
     steps = [
-        S("CLOSE", "Breaker1"),
-        S("OPEN", "Breaker1"),
-        S("CLOSE", "Breaker1"),
-        S("CLOSE", "Disconnector1"),
-        S("GROUND", "Line1"),
+        IRStep("CLOSE", "CB1"),
     ]
 
-    executor = TopologySymbolicExecutor(simple_grid, steps)
-    ok, _ = executor.run()
+    executor = SymbolicExecutor(g, steps)
+    executor.build()
 
-    assert ok is False
+    model = executor.check()
+
+    # 不应该报错（无违规）
+    assert model is None
+
+
+# =========================
+# ❌ 复杂路径传播（测试直径）
+# =========================
+def test_long_path_propagation():
+    g = Grid()
+
+    # 构造长链
+    prev = "Source"
+    g.add_device(prev, "source")
+
+    for i in range(1, 8):
+        node = f"N{i}"
+        g.add_device(node, "line")
+        g.connect(prev, node)
+        prev = node
+
+    g.add_device("ES1", "earthing_switch")
+    g.connect(prev, "ES1")
+
+    steps = [
+        IRStep("GROUND", "ES1"),
+    ]
+
+    executor = SymbolicExecutor(g, steps)
+    executor.build()
+
+    result = executor.check()
+
+    # 应检测到带电接地
+    assert result is not None
+
